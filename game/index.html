@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Grid Tactics — Ember Vale</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,Segoe UI,Arial;background:#17202b;color:#eef4ff}
+#wrap{max-width:1080px;margin:auto;padding:16px}
+h1{margin:4px 0;font-size:30px}.sub{color:#b8c7dd;margin:0 0 10px}
+#hud{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}
+.pill{background:#243447;border:1px solid #3a5878;border-radius:999px;padding:7px 13px;font-weight:700}
+#turnbar{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.chip{padding:6px 10px;border-radius:10px;background:#2b3d55;border:2px solid transparent;font-size:14px}
+.chip.active{border-color:#ffd166;background:#4a3a18}.chip.dead{opacity:.35;text-decoration:line-through}
+#main{display:flex;gap:16px;flex-wrap:wrap}
+#board{display:grid;grid-template-columns:repeat(8,64px);grid-template-rows:repeat(8,64px);gap:3px;background:#0e151f;padding:8px;border-radius:16px}
+.cell{border-radius:9px;background:#7fae5a;position:relative;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:34px;user-select:none}
+.cell:nth-child(odd){background:#8fbc66}.cell.forest{background:#3f7a44}.cell.water{background:#2a7fbf;cursor:not-allowed}
+.cell.move{outline:3px solid #ffe66d;outline-offset:-3px}.cell.attack{outline:3px solid #ff5964;outline-offset:-3px}
+.cell.sel{outline:4px solid #fff;outline-offset:-4px}
+.hp{position:absolute;bottom:3px;left:5px;right:5px;height:6px;background:#222;border-radius:3px;overflow:hidden}
+.hp i{display:block;height:100%;background:#7CFC00}.enemy .hp i{background:#ff5964}
+#side{flex:1;min-width:250px;background:#223349;border-radius:16px;padding:16px}
+button{font-size:16px;padding:10px 16px;border:0;border-radius:999px;background:#ff8c42;color:#fff;cursor:pointer;font-weight:700;margin:4px 4px 4px 0}
+button:disabled{opacity:.45;cursor:default}
+#log{background:#141f2e;border-radius:12px;padding:10px;min-height:130px;font-size:14px;line-height:1.5;white-space:pre-line}
+#banner{font-size:26px;font-weight:900;color:#ffd166;min-height:34px}
+.legend{font-size:14px;color:#c8d6ea;line-height:1.6}
+</style></head><body><div id="wrap">
+<h1>⚔️ Grid Tactics — Ember Vale</h1>
+<p class="sub">Turn-based tactics on an 8×8 grid. Move each hero, strike in range, defeat all 4 enemies before they defeat you.</p>
+<div id="hud"><span class="pill">Round <b id="round">1</b></span><span class="pill" id="phase">Your turn</span><span class="pill">Enemies left <b id="left">4</b></span><span class="pill" id="msg">Select a hero</span></div>
+<div id="turnbar" aria-label="Turn order"></div>
+<div id="main"><div id="board"></div>
+<div id="side"><div id="banner"></div>
+<p class="legend">🛡️ Knight — move 3, range 1, dmg 5, shield blocks 1<br>🏹 Archer — move 3, range 3, dmg 4<br>🔮 Mage — move 2, range 2, dmg 6 (splash)<br>👹 Enemies move 2, range 1–2<br>🌲 Forest: +1 defense · 🌊 Water blocks</p>
+<p><button id="end">End Turn ⏭️</button><button id="restart">Restart</button></p>
+<h3>Battle Log</h3><div id="log"></div></div></div>
+<p class="sub">Mouse: click hero → yellow move tiles / red attack targets. Keyboard: Tab cycles heroes, E ends turn, R restarts.</p>
+</div><script>
+const W=8,H=8;
+const terrain={};
+[[2,2],[5,3],[3,5],[6,6]].forEach(p=>terrain[p]='forest');
+[[4,1],[4,2],[1,6]].forEach(p=>terrain[p]='water');
+let units,round,selected,phase,over,logLines;
+function mk(id,name,icon,side,x,y,hp,move,range,dmg){return{id,name,icon,side,x,y,hp,maxhp:hp,move,range,dmg,acted:false,moved:false}}
+function reset(){
+ units=[
+  mk('k','Knight','🛡️','hero',1,7,18,3,1,5),
+  mk('a','Archer','🏹','hero',0,6,12,3,3,4),
+  mk('m','Mage','🔮','hero',2,7,11,2,2,6),
+  mk('e1','Goblin','👹','enemy',6,0,10,2,1,3),
+  mk('e2','Orc','👺','enemy',7,1,14,2,1,4),
+  mk('e3','Dark Archer','🦇','enemy',5,0,9,2,2,3),
+  mk('e4','Brute','🐗','enemy',7,3,16,2,1,5),
+ ];
+ round=1;selected=null;phase='hero';over=false;logLines=['Battle begins! Select a hero.'];
+ render();
+}
+const $=id=>document.getElementById(id);
+const at=(x,y)=>units.find(u=>u.hp>0&&u.x===x&&u.y===y);
+const dist=(a,b)=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
+function movesFor(u){
+ const seen=new Map([[u.x+','+u.y,0]]),q=[[u.x,u.y,0]],out=[];
+ while(q.length){const[x,y,d]=q.shift();if(d>=u.move)continue;
+  for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){const nx=x+dx,ny=y+dy,k=nx+','+ny;
+   if(nx<0||ny<0||nx>=W||ny>=H||seen.has(k))continue;
+   if(terrain[k]==='water'||at(nx,ny))continue;
+   seen.set(k,d+1);out.push([nx,ny]);q.push([nx,ny,d+1]);}}
+ return out;
+}
+function targetsFor(u){return units.filter(v=>v.hp>0&&v.side!==u.side&&dist(u,v)<=u.range)}
+function log(s){logLines.unshift(s);logLines=logLines.slice(0,9)}
+function render(){
+ $('round').textContent=round;
+ $('left').textContent=units.filter(u=>u.side==='enemy'&&u.hp>0).length;
+ $('phase').textContent=over?'Battle over':(phase==='hero'?'Your turn':'Enemy turn');
+ $('log').textContent=logLines.join('\n');
+ const tb=$('turnbar');tb.innerHTML='';
+ units.forEach(u=>{const c=document.createElement('span');c.className='chip'+(selected===u?' active':'')+(u.hp<=0?' dead':'');
+  c.textContent=u.icon+' '+u.name+' '+Math.max(0,u.hp)+'/'+u.maxhp+(u.acted?' ✓':'');tb.appendChild(c);});
+ const mv=selected&&!selected.moved?movesFor(selected):[];
+ const tg=selected&&!selected.acted?targetsFor(selected):[];
+ const b=$('board');b.innerHTML='';
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+  const c=document.createElement('div');c.className='cell';
+  const t=terrain[x+','+y];if(t)c.classList.add(t);
+  if(mv.some(p=>p[0]===x&&p[1]===y))c.classList.add('move');
+  const u=at(x,y);
+  if(u&&tg.includes(u))c.classList.add('attack');
+  if(u&&u===selected)c.classList.add('sel');
+  c.title=x+','+y+(t?' '+t:'');
+  if(u){c.classList.add(u.side);c.innerHTML=u.icon+'<span class="hp"><i style="width:'+(100*u.hp/u.maxhp)+'%"></i></span>';}
+  else if(t==='forest')c.textContent='🌲';else if(t==='water')c.textContent='🌊';
+  c.onclick=()=>click(x,y);b.appendChild(c);
+ }
+ $('end').disabled=over||phase!=='hero';
+ checkEnd();
+}
+function click(x,y){
+ if(over||phase!=='hero')return;
+ const u=at(x,y);
+ if(selected&&u&&u.side==='enemy'&&!selected.acted&&dist(selected,u)<=selected.range){attack(selected,u);return;}
+ if(u&&u.side==='hero'){selected=u;$('msg').textContent=u.name+': move '+u.move+', range '+u.range;render();return;}
+ if(selected&&!selected.moved&&movesFor(selected).some(p=>p[0]===x&&p[1]===y)){
+  selected.x=x;selected.y=y;selected.moved=true;log(selected.icon+' '+selected.name+' moves to '+x+','+y+'.');
+  $('msg').textContent=selected.name+' moved — attack a red target or pick next hero';render();
+ }
+}
+function hurt(u,dmg,src){
+ const def=(terrain[u.x+','+u.y]==='forest'?1:0)+(u.id==='k'?1:0);
+ const real=Math.max(1,dmg-def);u.hp-=real;
+ log(src.icon+' '+src.name+' hits '+u.icon+' '+u.name+' for '+real+(def?' (forest -1)':'')+'.');
+ if(u.hp<=0)log('💀 '+u.name+' is defeated!');
+}
+function attack(a,d){
+ hurt(d,a.dmg,a);a.acted=true;a.moved=true;
+ if(a.id==='m'){units.filter(v=>v.hp>0&&v.side==='enemy'&&v!==d&&dist(d,v)===1).forEach(v=>hurt(v,2,a));}
+ selected=null;$('msg').textContent='Select a hero';render();
+}
+function checkEnd(){
+ if(over)return;
+ const heroes=units.some(u=>u.side==='hero'&&u.hp>0);
+ const enemies=units.some(u=>u.side==='enemy'&&u.hp>0);
+ if(!enemies){over=true;$('banner').textContent='🏆 VICTORY! Ember Vale is safe in '+round+' rounds.';log('🏆 Victory!');render();}
+ else if(!heroes){over=true;$('banner').textContent='💀 DEFEAT — the vale falls. Press Restart.';log('💀 Defeat.');}
+}
+function enemyTurn(){
+ phase='enemy';selected=null;render();
+ const foes=units.filter(u=>u.side==='enemy'&&u.hp>0);let i=0;
+ const step=()=>{
+  if(over)return;
+  if(i>=foes.length){round++;phase='hero';units.forEach(u=>{u.acted=false;u.moved=false});
+   $('msg').textContent='Round '+round+' — your turn';log('— Round '+round+' —');render();return;}
+  const e=foes[i++];
+  if(e.hp>0){
+   let heroes=units.filter(u=>u.side==='hero'&&u.hp>0).sort((a,b)=>dist(e,a)-dist(e,b));
+   let target=heroes[0];
+   if(target&&dist(e,target)>e.range){
+    const opts=movesFor(e).sort((p,q)=>(Math.abs(p[0]-target.x)+Math.abs(p[1]-target.y))-(Math.abs(q[0]-target.x)+Math.abs(q[1]-target.y)));
+    if(opts.length){e.x=opts[0][0];e.y=opts[0][1];log(e.icon+' '+e.name+' advances.');}
+   }
+   heroes=units.filter(u=>u.side==='hero'&&u.hp>0&&dist(e,u)<=e.range).sort((a,b)=>a.hp-b.hp);
+   if(heroes.length)hurt(heroes[0],e.dmg,e);
+  }
+  render();setTimeout(step,650);
+ };
+ setTimeout(step,500);
+}
+$('end').onclick=()=>{if(phase==='hero'&&!over)enemyTurn()};
+$('restart').onclick=()=>{$('banner').textContent='';$('msg').textContent='Select a hero';reset()};
+document.addEventListener('keydown',e=>{
+ if(e.key==='e'||e.key==='E')$('end').click();
+ if(e.key==='r'||e.key==='R')$('restart').click();
+ if(e.key==='Tab'){e.preventDefault();const hs=units.filter(u=>u.side==='hero'&&u.hp>0);
+  const i=hs.indexOf(selected);selected=hs[(i+1)%hs.length];render();}
+});
+const shot=new URLSearchParams(location.search).get('shot');
+reset();
+if(shot==='move'){selected=units[0];$('msg').textContent='Knight: yellow = move range';render();}
+if(shot==='attack'){units[0].x=5;units[0].y=1;units[1].x=4;units[1].y=3;selected=units[1];
+ log('🏹 Archer takes aim at the Goblin!');$('msg').textContent='Archer: red = attack targets';render();}
+if(shot==='win'){units.filter(u=>u.side==='enemy').forEach(u=>u.hp=0);units[0].x=6;units[0].y=1;
+ log('🏆 Victory! All enemies defeated.');render();}
+</script></body></html>
